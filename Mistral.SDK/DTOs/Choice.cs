@@ -27,7 +27,14 @@ namespace Mistral.SDK.DTOs
             ModelLength = 3,
 
             [JsonPropertyName("tool_calls")]
-            ToolCalls = 4
+            ToolCalls = 4,
+
+            /// <summary>
+            /// The generation failed on Mistral's side, in a response that is otherwise successful (HTTP 200). What was
+            /// written is not an answer: <see cref="Completions.CompletionsEndpoint"/> throws rather than return it.
+            /// </summary>
+            [JsonPropertyName("error")]
+            Error = 5
         }
 
         /// <summary>

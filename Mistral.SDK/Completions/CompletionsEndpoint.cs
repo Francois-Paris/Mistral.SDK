@@ -31,6 +31,9 @@ namespace Mistral.SDK.Completions
             request.Stream = false;
 
             var response = await HttpRequest(Url, HttpMethod.Post, request, cancellationToken).ConfigureAwait(false);
+            if (GenerationFailed(response))
+                response = await HttpRequest(Url, HttpMethod.Post, request, cancellationToken).ConfigureAwait(false); // once more, nothing was returned yet
+            ThrowIfGenerationFailed(response);
 
             var toolCalls = new List<Common.Function>();
             foreach (var message in response.Choices)
@@ -62,32 +65,70 @@ namespace Mistral.SDK.Completions
         public async IAsyncEnumerable<ChatCompletionResponse> StreamCompletionAsync(ChatCompletionRequest request, [EnumeratorCancellation] CancellationToken cancellationToken = default)
         {
             request.Stream = true;
-            await foreach (var result in HttpStreamingRequest(Url, HttpMethod.Post, request, cancellationToken).WithCancellation(cancellationToken).ConfigureAwait(false))
+            // A generation that fails before it wrote anything is started again once: what was yielded so far carries
+            // no text and no tool call, so the caller sees nothing twice. Past that, it is thrown.
+            bool wrote = false;
+            for (int attempt = 1; ; attempt++)
             {
-                var toolCalls = new List<Common.Function>();
-                foreach (var message in result.Choices)
+                bool again = false;
+                await foreach (var result in HttpStreamingRequest(Url, HttpMethod.Post, request, cancellationToken).WithCancellation(cancellationToken).ConfigureAwait(false))
                 {
-                    if (message.Delta.ToolCalls is null) continue;
-                    foreach (var returned_tool in message.Delta.ToolCalls)
+                    if (GenerationFailed(result) && !wrote && attempt == 1 && !Writes(result))
                     {
-                        var tool = request.Tools?.FirstOrDefault(t => t.Function.Name == returned_tool.Function.Name);
-                        if (tool != null)
-                        {
-                            tool.Function.Arguments = returned_tool.Function.Arguments;
-                            tool.Function.Id = returned_tool.Id;
-                            toolCalls.Add(tool.Function);
-                        }
+                        again = true;
+                        break;
                     }
+                    ThrowIfGenerationFailed(result);
+                    wrote |= Writes(result);
+                    yield return WithToolCalls(request, result);
                 }
-
-                result.Choices.First().Delta.Role = ChatMessage.RoleEnum.Assistant;
-                result.ToolCalls = toolCalls;
-                yield return result;
+                if (!again)
+                    yield break;
             }
         }
 
-        
+        /// <summary>Whether a streamed chunk carries text, reasoning or a tool call.</summary>
+        private static bool Writes(ChatCompletionResponse result)
+            => result.Choices?.Any(c => !string.IsNullOrEmpty(c.Delta?.Content) || c.Delta?.ContentChunks is { Count: > 0 } || c.Delta?.ToolCalls is { Count: > 0 }) == true;
 
-        
+        private static ChatCompletionResponse WithToolCalls(ChatCompletionRequest request, ChatCompletionResponse result)
+        {
+            var toolCalls = new List<Common.Function>();
+            foreach (var message in result.Choices)
+            {
+                if (message.Delta.ToolCalls is null) continue;
+                foreach (var returned_tool in message.Delta.ToolCalls)
+                {
+                    var tool = request.Tools?.FirstOrDefault(t => t.Function.Name == returned_tool.Function.Name);
+                    if (tool != null)
+                    {
+                        tool.Function.Arguments = returned_tool.Function.Arguments;
+                        tool.Function.Id = returned_tool.Id;
+                        toolCalls.Add(tool.Function);
+                    }
+                }
+            }
+
+            result.Choices.First().Delta.Role = ChatMessage.RoleEnum.Assistant;
+            result.ToolCalls = toolCalls;
+            return result;
+        }
+
+        /// <summary>
+        /// A generation Mistral ended with <c>finish_reason: "error"</c>, in an HTTP 200 response (seen on mistral-large-4,
+        /// in two conversations out of twenty). What was written is not an answer. The request is made once more while
+        /// nothing was handed to the caller (<see cref="GetCompletionAsync"/>, or a stream that wrote nothing yet); past
+        /// that, it is thrown as its HTTP 500 is (<see cref="ThrowIfGenerationFailed"/>). Read without this value, the
+        /// response used to fail on a <see cref="System.Text.Json.JsonException"/> that did not say what had happened.
+        /// </summary>
+        private static bool GenerationFailed(ChatCompletionResponse response)
+            => response?.Choices?.Any(c => c.FinishReason == Choice.FinishReasonEnum.Error) == true;
+
+        private static void ThrowIfGenerationFailed(ChatCompletionResponse response)
+        {
+            if (GenerationFailed(response))
+                throw new HttpRequestException(
+                    $"Mistral ended the generation with an error (finish_reason \"error\", model {response.Model}, response {response.Id}), which can happen occasionally.  Please retry your request.");
+        }
     }
 }
