@@ -33,11 +33,15 @@
   </PropertyGroup>
 	<ItemGroup>
 	<PackageReference Include="Microsoft.Extensions.AI.Abstractions" Version="10.11.1" />
-    <PackageReference Include="Microsoft.Bcl.AsyncInterfaces" Version="10.0.14" />
+    <PackageReference Include="Microsoft.Bcl.AsyncInterfaces" Version="10.0.16" />
 	</ItemGroup>
 	<ItemGroup Condition="'$(TargetFramework)' == 'netstandard2.0'">
 		<PackageReference Include="System.ComponentModel.Annotations" Version="5.0.0" />
-		<PackageReference Include="System.Text.Json" Version="10.0.14" />
+	</ItemGroup>
+	<!-- System.Text.Json 10.0.16 (GHSA-jhxf-6qff-p2jg, GHSA-mr7c-36pq-2g89): Microsoft.Extensions.AI.Abstractions asks for >= 10.0.13.
+	     Every target but net10.0, which takes it from the shared framework. -->
+	<ItemGroup Condition="'$(TargetFrameworkIdentifier)' != '.NETCoreApp' or '$(TargetFrameworkVersion)' != 'v10.0'">
+		<PackageReference Include="System.Text.Json" Version="10.0.16" />
 	</ItemGroup>
 	<ItemGroup>
 		<None Include="..\README.md">
